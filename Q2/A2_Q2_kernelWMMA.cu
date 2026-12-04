@@ -164,8 +164,8 @@ int main(int argc, char** argv) {
 	int m = 5;
 	int n = 7;
 	int p = 3;
+	//only used for naive comparison
 	const int threadsPerBlock[2] = {16, 16};
-	const int tileConfigs[][2] = { {32, 32} };
 
 	if (argc > 3) {
 		m = atoi(argv[1]);
@@ -273,8 +273,6 @@ int main(int argc, char** argv) {
 
 	dim3 grid_tiled((p + TILE_DIM - 1) / TILE_DIM, (m + TILE_DIM - 1) / TILE_DIM);
 	dim3 tpb_tiled(32 * WARPS_PER_SIDE * WARPS_PER_SIDE);
-	//shared memory allocation for two tiles (A and B)
-	int sharedMemSize = (TILE_K * TILE_DIM + TILE_K * TILE_DIM) * sizeof(half);
 
 	// kernel warmup
 	for (int j = 0; j < warmupRuns; j++) {
