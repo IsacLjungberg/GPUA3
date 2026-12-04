@@ -19,6 +19,11 @@
 
 #define NUM_BINS 4096
 
+#ifdef USE_GAUSSIAN
+  #define GAUSS_MEAN   (NUM_BINS / 2.0)   // centre of the bins: 2048
+  #define GAUSS_STDDEV (NUM_BINS / 16.0)   // 512, so ±4σ covers 0..4095
+#endif
+
 __global__ void histogram_kernel_improved2ShareMem(unsigned int *input, unsigned int *bins,
                                  unsigned int num_elements,
                                  unsigned int num_bins,
