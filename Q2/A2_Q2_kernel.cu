@@ -39,10 +39,6 @@ __global__ void matmul(float* a, float* b, float* c, int m, int n, int p) {
 	}
 }
 
-__global__ void wmma_gemm(float* a, float* b, float* c, int m, int n, int p, int tileX, int tileY) {
-
-}
-
 __global__ void tiled_gemm(float* a, float* b, float* c, int m, int n, int p, int tileX, int tileY) {
 	int x = blockIdx.x * blockDim.x + threadIdx.x;
 	int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -110,7 +106,7 @@ int main(int argc, char** argv) {
 	int n = 7;
 	int p = 3;
 	const int threadsPerBlock[2] = {16, 16};
-	const int tileConfigs[][2] = { {8, 8}, {16, 16}, {32, 32} };
+	const int tileConfigs[][2] = {{32, 32} };
 
 	if (argc > 3) {
 		m = atoi(argv[1]);
