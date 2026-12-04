@@ -24,8 +24,15 @@ using namespace nvcuda;
     }                                                    \
 } while (0)
 
-#define TILE_DIM 32
-#define TILE_K   32
+#ifndef WARPS_PER_SIDE
+	#define WARPS_PER_SIDE 2
+#endif
+#define TILE_DIM (16 * WARPS_PER_SIDE)
+#define TILE_K (32)
+
+#if (WARPS_PER_SIDE != 1 && WARPS_PER_SIDE != 2 && WARPS_PER_SIDE != 4)
+	#error "WARPS_PER_SIDE must be 1, 2, or 4"
+#endif
 
 double cpuSecond() {
    struct timeval tp;
@@ -48,8 +55,8 @@ __global__ void matmul(float* a, float* b, float* c, int m, int n, int p) {
 
 __global__ void wmma_gemm(float* a, float* b, float* c, int m, int n, int p) {
 	int warpId = threadIdx.x / 32;
-	int warpRow = warpId / 2;
-	int warpColumn = warpId % 2;
+	int warpRow = warpId / WARPS_PER_SIDE;
+	int warpColumn = warpId % WARPS_PER_SIDE;
 
 	int blockStartRow = blockIdx.y * TILE_DIM;
 	int blockStartColumn = blockIdx.x * TILE_DIM;
@@ -70,7 +77,7 @@ __global__ void wmma_gemm(float* a, float* b, float* c, int m, int n, int p) {
 	for(int phase = 0; phase < (n + TILE_K - 1) / TILE_K; phase++) {
 		int kStart = phase * TILE_K;
 
-		for(int i = 0; i < 8; i++){
+		for(int i = 0; i < (TILE_DIM * TILE_K / blockDim.x); i++){
 			//position this pass on this thread copies into shared data
 			int sharedPos = threadIdx.x + i * blockDim.x;
 
@@ -85,7 +92,7 @@ __global__ void wmma_gemm(float* a, float* b, float* c, int m, int n, int p) {
 			}
 		}
 
-		for(int i = 0; i < 8; i++){
+		for(int i = 0; i < (TILE_DIM * TILE_K / blockDim.x); i++){
 			//position this pass on this thread copies into shared data
 			int sharedPos = threadIdx.x + i * blockDim.x;
 
@@ -127,7 +134,7 @@ __global__ void wmma_gemm(float* a, float* b, float* c, int m, int n, int p) {
 	__syncthreads();
 
 	//write result to global memory
-	for(int i = 0; i < 8; i++){
+	for(int i = 0; i < (TILE_DIM * TILE_DIM / blockDim.x); i++){
 		//position this pass on this thread copies into shared data
 		int sharedPos = threadIdx.x + i * blockDim.x;
 
@@ -268,7 +275,7 @@ int main(int argc, char** argv) {
 	const int numTileConfigs = sizeof(tileConfigs) / sizeof(tileConfigs[0]);
 	for(int i = 0; i < numTileConfigs; i++) {
 		dim3 grid_tiled((p + TILE_DIM - 1) / TILE_DIM, (m + TILE_DIM - 1) / TILE_DIM);
-		dim3 tpb_tiled(128);
+		dim3 tpb_tiled(32 * WARPS_PER_SIDE * WARPS_PER_SIDE);
 		//shared memory allocation for two tiles (A and B)
 		int sharedMemSize = (TILE_K * TILE_DIM + TILE_K * TILE_DIM) * sizeof(half);
 
@@ -302,8 +309,8 @@ int main(int argc, char** argv) {
 				equal_c_tiled = false;
 			}
 		}
-		printf("matmul WMMA, TILE_DIM: %d, TILE_DIM: %d, grid: (%d, %d) time: %.3f ms result: %s\n", TILE_DIM, TILE_DIM, grid_tiled.x, grid_tiled.y, kernel_ms, equal_c_tiled ? " (PASSED)" : " (FAILED)");
-		printf("CSV,%s,%d,%d,%d,%d,%d,%.3f,%s\n", "matmul tiled", m, n, p, TILE_DIM, TILE_DIM, kernel_ms, equal_c_tiled ? "PASSED" : "FAILED");
+		printf("matmul WMMA, TILE_DIM: %d, WARPS_PER_SIDE: %d, grid: (%d, %d) time: %.3f ms result: %s\n", TILE_DIM, WARPS_PER_SIDE, grid_tiled.x, grid_tiled.y, kernel_ms, equal_c_tiled ? " (PASSED)" : " (FAILED)");
+		printf("CSV,%s,%d,%d,%d,%d,%d,%.3f,%s\n", "matmul WMMA", m, n, p, TILE_DIM, TILE_DIM, kernel_ms, equal_c_tiled ? "PASSED" : "FAILED");
 	}
 
 	CHECK(cudaEventDestroy(start));
