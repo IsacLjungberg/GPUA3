@@ -11,6 +11,10 @@
 #include <sys/time.h>
 #include <cmath>
 
+#include <mma.h>
+#include <cuda_fp16.h>
+using namespace nvcuda;
+
 #define CHECK(call) do {                                 \
     cudaError_t err = (call);                            \
     if (err != cudaSuccess) {                            \
@@ -42,103 +46,98 @@ __global__ void matmul(float* a, float* b, float* c, int m, int n, int p) {
 	}
 }
 
-__global__ void wmma_gemm(float* a, float* b, float* c, int m, int n, int p, int tileX, int tileY) {
-	int x = blockIdx.x * blockDim.x + threadIdx.x;
-	int y = blockIdx.y * blockDim.y + threadIdx.y;
+__global__ void wmma_gemm(float* a, float* b, float* c, int m, int n, int p) {
+	int warpId = threadIdx.x / 32;
+	int warpRow = warpId / 2;
+	int warpColumn = warpId % 2;
+
+	int blockStartRow = blockIdx.y * TILE_DIM;
+	int blockStartColumn = blockIdx.x * TILE_DIM;
 	
 	//allocate shared memory
-	extern __shared__ float shmem[];
-	int tileK = min(tileX, tileY);
-	float* sh_A = (float*)shmem;
-	float* sh_B = (float*)&sh_A[tileY * tileK];
+	__shared__ half sh_A[TILE_DIM * TILE_K];
+	__shared__ half sh_B[TILE_K * TILE_DIM];
+	__shared__ float sh_Out[TILE_DIM * TILE_DIM];
 
-	float value = 0.0f;
+	wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::row_major> aFrag;
 
-	for(int phase = 0; phase < (n + tileK - 1) / tileK; phase++) {
-		//load A tile into shared memory
-		if (threadIdx.x < tileK) {
-			//check in case n/tileK doesn't divide evenly
-			if (y < m && (phase * tileK + threadIdx.x) < n) {
-				sh_A[threadIdx.y * tileK + threadIdx.x] = a[y * n + phase * tileK + threadIdx.x];
+	wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::row_major> bFrag;
+
+	wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc;
+
+	wmma::fill_fragment(acc, 0.0f);
+
+	for(int phase = 0; phase < (n + TILE_K - 1) / TILE_K; phase++) {
+		int kStart = phase * TILE_K;
+
+		for(int i = 0; i < 8; i++){
+			//position this pass on this thread copies into shared data
+			int sharedPos = threadIdx.x + i * blockDim.x;
+
+			int globalRow = blockStartRow + sharedPos / TILE_K;
+
+			int globalColumn = kStart + sharedPos % TILE_K;
+
+			if(globalRow < m && globalColumn < n){
+				sh_A[sharedPos] = __float2half(a[globalRow * n + globalColumn]);
 			} else {
-				sh_A[threadIdx.y * tileK + threadIdx.x] = 0.0f;
+				sh_A[sharedPos] = __float2half(0.0f);
 			}
 		}
-		
-		// load B tile into shared memory
-		if (threadIdx.y < tileK){
-			//check in case n/tileK doesn't divide evenly
-			if (x < p && (phase * tileK + threadIdx.y) < n) {
-				sh_B[threadIdx.y * tileX + threadIdx.x] = b[(phase * tileK + threadIdx.y) * p + x];
-			
+
+		for(int i = 0; i < 8; i++){
+			//position this pass on this thread copies into shared data
+			int sharedPos = threadIdx.x + i * blockDim.x;
+
+			int globalRow = kStart + sharedPos / TILE_DIM;
+
+			int globalColumn = blockStartColumn + sharedPos % TILE_DIM;
+
+			if(globalRow < n && globalColumn < p){
+				sh_B[sharedPos] = __float2half(b[globalRow * p + globalColumn]);
 			} else {
-				sh_B[threadIdx.y * tileX + threadIdx.x] = 0.0f;
+				sh_B[sharedPos] = __float2half(0.0f);
 			}
 		}
+
 		//sync to make sure all threads have loaded their data into shared memory
 		__syncthreads();
 
 		//compute partial sum for current tile
-		for(int k = 0; k < tileK; k++) {
-			value += sh_A[threadIdx.y * tileK + k] * sh_B[k * tileX + threadIdx.x];
+
+		for(int i = 0; i < 2; i++){
+			half* aFragStart = sh_A + warpRow * 16 * TILE_K + i * 16;
+
+			wmma::load_matrix_sync(aFrag, aFragStart, TILE_K);
+
+			half* bFragStart = sh_B + i * 16 * TILE_DIM + warpColumn * 16;
+
+			wmma::load_matrix_sync(bFrag, bFragStart, TILE_DIM);
+
+			wmma::mma_sync(acc, aFrag, bFrag, acc);
 		}
+
 		__syncthreads();
-
-
 	}
+
+	float* outBufferWarpStart = sh_Out + warpRow * 16 * TILE_DIM + warpColumn * 16;
+
+	wmma::store_matrix_sync(outBufferWarpStart, acc, TILE_DIM, wmma::mem_row_major);
+
+	__syncthreads();
+
 	//write result to global memory
-	if (y < m && x < p) {
-		c[y * p + x] = value;
-	}
-}
+	for(int i = 0; i < 8; i++){
+		//position this pass on this thread copies into shared data
+		int sharedPos = threadIdx.x + i * blockDim.x;
 
-__global__ void tiled_gemm(float* a, float* b, float* c, int m, int n, int p, int tileX, int tileY) {
-	int x = blockIdx.x * blockDim.x + threadIdx.x;
-	int y = blockIdx.y * blockDim.y + threadIdx.y;
-	
-	//allocate shared memory
-	extern __shared__ float shmem[];
-	int tileK = min(tileX, tileY);
-	float* sh_A = (float*)shmem;
-	float* sh_B = (float*)&sh_A[tileY * tileK];
+		int globalRow = blockStartRow + sharedPos / TILE_DIM;
 
-	float value = 0.0f;
+		int globalColumn = blockStartColumn + sharedPos % TILE_DIM;
 
-	for(int phase = 0; phase < (n + tileK - 1) / tileK; phase++) {
-		//load A tile into shared memory
-		if (threadIdx.x < tileK) {
-			//check in case n/tileK doesn't divide evenly
-			if (y < m && (phase * tileK + threadIdx.x) < n) {
-				sh_A[threadIdx.y * tileK + threadIdx.x] = a[y * n + phase * tileK + threadIdx.x];
-			} else {
-				sh_A[threadIdx.y * tileK + threadIdx.x] = 0.0f;
-			}
+		if(globalRow < m && globalColumn < p){
+			c[globalRow * p + globalColumn] = sh_Out[sharedPos];
 		}
-		
-		// load B tile into shared memory
-		if (threadIdx.y < tileK){
-			//check in case n/tileK doesn't divide evenly
-			if (x < p && (phase * tileK + threadIdx.y) < n) {
-				sh_B[threadIdx.y * tileX + threadIdx.x] = b[(phase * tileK + threadIdx.y) * p + x];
-			
-			} else {
-				sh_B[threadIdx.y * tileX + threadIdx.x] = 0.0f;
-			}
-		}
-		//sync to make sure all threads have loaded their data into shared memory
-		__syncthreads();
-
-		//compute partial sum for current tile
-		for(int k = 0; k < tileK; k++) {
-			value += sh_A[threadIdx.y * tileK + k] * sh_B[k * tileX + threadIdx.x];
-		}
-		__syncthreads();
-
-
-	}
-	//write result to global memory
-	if (y < m && x < p) {
-		c[y * p + x] = value;
 	}
 }
 
@@ -268,25 +267,21 @@ int main(int argc, char** argv) {
 	// tiled matrix multiplication implementation.
 	const int numTileConfigs = sizeof(tileConfigs) / sizeof(tileConfigs[0]);
 	for(int i = 0; i < numTileConfigs; i++) {
-		const int tileX = tileConfigs[i][0];
-		const int tileY = tileConfigs[i][1];
-
-		dim3 grid_tiled((p + tileX - 1) / tileX, (m + tileY - 1) / tileY);
-		dim3 tpb_tiled(tileX, tileY);
+		dim3 grid_tiled((p + TILE_DIM - 1) / TILE_DIM, (m + TILE_DIM - 1) / TILE_DIM);
+		dim3 tpb_tiled(128);
 		//shared memory allocation for two tiles (A and B)
-		int tileK = min(tileX, tileY);
-		int sharedMemSize = (tileK * tileY + tileK * tileX) * sizeof(float);
+		int sharedMemSize = (TILE_K * TILE_DIM + TILE_K * TILE_DIM) * sizeof(half);
 
 		// kernel warmup
 		for (int j = 0; j < warmupRuns; j++) {
-	 		tiled_gemm << <grid_tiled, tpb_tiled, sharedMemSize >> > (d_a, d_b, d_c_tiled, m, n, p, tileX, tileY);
+	 		wmma_gemm << <grid_tiled, tpb_tiled >> > (d_a, d_b, d_c_tiled, m, n, p);
 		}
 		CHECK(cudaGetLastError());
 		CHECK(cudaDeviceSynchronize());
 		CHECK(cudaMemset(d_c_tiled, 0, sizeMP));
 
 		CHECK(cudaEventRecord(start));
-		tiled_gemm << <grid_tiled, tpb_tiled, sharedMemSize >> > (d_a, d_b, d_c_tiled, m, n, p, tileX, tileY);
+		wmma_gemm << <grid_tiled, tpb_tiled >> > (d_a, d_b, d_c_tiled, m, n, p);
 		CHECK(cudaGetLastError());
 		CHECK(cudaEventRecord(stop));
 		CHECK(cudaEventSynchronize(stop));
@@ -307,8 +302,8 @@ int main(int argc, char** argv) {
 				equal_c_tiled = false;
 			}
 		}
-		printf("matmul tiled, tileX: %d, tileY: %d, grid: (%d, %d) time: %.3f ms result: %s\n", tileX, tileY, grid_tiled.x, grid_tiled.y, kernel_ms, equal_c_tiled ? " (PASSED)" : " (FAILED)");
-		printf("CSV,%s,%d,%d,%d,%d,%d,%.3f,%s\n", "matmul tiled", m, n, p, tileX, tileY, kernel_ms, equal_c_tiled ? "PASSED" : "FAILED");
+		printf("matmul WMMA, TILE_DIM: %d, TILE_DIM: %d, grid: (%d, %d) time: %.3f ms result: %s\n", TILE_DIM, TILE_DIM, grid_tiled.x, grid_tiled.y, kernel_ms, equal_c_tiled ? " (PASSED)" : " (FAILED)");
+		printf("CSV,%s,%d,%d,%d,%d,%d,%.3f,%s\n", "matmul tiled", m, n, p, TILE_DIM, TILE_DIM, kernel_ms, equal_c_tiled ? "PASSED" : "FAILED");
 	}
 
 	CHECK(cudaEventDestroy(start));
