@@ -92,11 +92,11 @@ __global__ void tiled_gemm(float* a, float* b, float* c, int m, int n, int p, in
 void reference_implementation(float* a, float* b, float* c, int m, int n, int p) {
 	for (int i = 0; i < m; i++) {
 		for (int j = 0; j < p; j++) {
-			float sum = 0.0f;
+			double sum = 0.0;
 			for (int k = 0; k < n; k++) {
-				sum += a[i * n + k] * b[k * p + j];
+				sum += (double)a[i * n + k] * (double)b[k * p + j];
 			}
-			c[i * p + j] = sum;
+			c[i * p + j] = (float)sum;
 		}
 	}
 }
@@ -146,15 +146,15 @@ int main(int argc, char** argv) {
 	std::uniform_real_distribution<float> dist(-10.0f, 10.0f);
 	std::vector<float> a(m * n), b(n * p), c(m * p, 0.0), c_tiled(m * p, 0.0), c_reference(m * p, 0.0);
 	for (int i = 0; i < m * n; i++) {
-		a[i] = round(dist(rng));
+		a[i] = dist(rng);
 	}
 	for (int i = 0; i < n * p; i++) {
-		b[i] = round(dist(rng));
+		b[i] = dist(rng);
 	}
 
 	// reference implementation on CPU
 	double iStart = cpuSecond();
-	//reference_implementation(a.data(), b.data(), c_reference.data(), m, n, p);
+	reference_implementation(a.data(), b.data(), c_reference.data(), m, n, p);
 	double iElaps = cpuSecond() - iStart;
 	printf("Reference implementation time: %.3f ms \n", iElaps * 1000);
 	printf("CSV,%s,%d,%d,%d,%.3f\n", "CPU implementation", m, n, p, iElaps * 1000);
@@ -204,14 +204,18 @@ int main(int argc, char** argv) {
 	CHECK(cudaEventElapsedTime(&d2h_ms, start, stop));
 	
 	bool equal = true;
+	double sumAbsErr = 0.0;
 	for (int i = 0; i < m * p; i++) {
-		if (fabsf(c_reference[i] - c[i]) > 1e-5) {
+		double diff = fabs((double)c_reference[i] - (double)c[i]);
+		sumAbsErr += diff;
+		if (diff > 1e-5) {
 			if (equal) printf("Mismatch at index %d: c = %f, c_tiled = %f\n", i, c_reference[i], c[i]); //print only the first mismatch
 			equal = false;
 		}
 	}
-	printf("matmul naive, threadsPerBlock: (%d, %d), grid: (%d, %d) time: %.3f ms result: %s\n", threadsPerBlock[0], threadsPerBlock[1], grid.x, grid.y, kernel_ms, equal ? " (PASSED)" : " (FAILED)");
-	printf("CSV,%s,%d,%d,%d,%.3f,%s\n", "matmul naive", m, n, p, kernel_ms, equal ? "PASSED" : "FAILED");
+	double avgAbsErr = sumAbsErr / ((double)m * (double)p);
+	printf("matmul naive, threadsPerBlock: (%d, %d), grid: (%d, %d) time: %.3f ms avg abs err: %e result: %s\n", threadsPerBlock[0], threadsPerBlock[1], grid.x, grid.y, kernel_ms, avgAbsErr, equal ? " (PASSED)" : " (FAILED)");
+	printf("CSV,%s,%d,%d,%d,%.3f,%e,%s\n", "matmul naive", m, n, p, kernel_ms, avgAbsErr, equal ? "PASSED" : "FAILED");
 
 	// tiled matrix multiplication implementation.
 	const int numTileConfigs = sizeof(tileConfigs) / sizeof(tileConfigs[0]);
@@ -247,16 +251,22 @@ int main(int argc, char** argv) {
 		CHECK(cudaEventSynchronize(stop));
 		CHECK(cudaEventElapsedTime(&d2h_ms, start, stop));
 
-		//check if c and c_tiled are equal
+		
+
+		//check if c and c_tiled are equal, and measure the average absolute error
 		bool equal_c_tiled = true;
+		double sumAbsErr_tiled = 0.0;
 		for (int j = 0; j < m * p; j++) {
-			if (fabsf(c_reference[j] - c_tiled[j]) > 1e-5) {
+			double diff = fabs((double)c_reference[j] - (double)c_tiled[j]);
+			sumAbsErr_tiled += diff;
+			if (diff > 1e-5) {
 				if (equal_c_tiled) printf("Mismatch at index %d: c = %f, c_tiled = %f\n", j, c_reference[j], c_tiled[j]);
 				equal_c_tiled = false;
 			}
 		}
-		printf("matmul tiled, tileX: %d, tileY: %d, grid: (%d, %d) time: %.3f ms result: %s\n", tileX, tileY, grid_tiled.x, grid_tiled.y, kernel_ms, equal_c_tiled ? " (PASSED)" : " (FAILED)");
-		printf("CSV,%s,%d,%d,%d,%d,%d,%.3f,%s\n", "matmul tiled", m, n, p, tileX, tileY, kernel_ms, equal_c_tiled ? "PASSED" : "FAILED");
+		double avgAbsErr_tiled = sumAbsErr_tiled / ((double)m * (double)p);
+		printf("matmul tiled, tileX: %d, tileY: %d, grid: (%d, %d) time: %.3f ms avg abs err: %e result: %s\n", tileX, tileY, grid_tiled.x, grid_tiled.y, kernel_ms, avgAbsErr_tiled, equal_c_tiled ? " (PASSED)" : " (FAILED)");
+		printf("CSV,%s,%d,%d,%d,%d,%d,%.3f,%e,%s\n", "matmul tiled", m, n, p, tileX, tileY, kernel_ms, avgAbsErr_tiled, equal_c_tiled ? "PASSED" : "FAILED");
 	}
 
 	CHECK(cudaEventDestroy(start));
