@@ -271,47 +271,43 @@ int main(int argc, char** argv) {
 	printf("matmul naive, threadsPerBlock: (%d, %d), grid: (%d, %d) time: %.3f ms result: %s\n", threadsPerBlock[0], threadsPerBlock[1], grid.x, grid.y, kernel_ms, equal ? " (PASSED)" : " (FAILED)");
 	printf("CSV,%s,%d,%d,%d,%.3f,%s\n", "matmul naive", m, n, p, kernel_ms, equal ? "PASSED" : "FAILED");
 
-	// tiled matrix multiplication implementation.
-	const int numTileConfigs = sizeof(tileConfigs) / sizeof(tileConfigs[0]);
-	for(int i = 0; i < numTileConfigs; i++) {
-		dim3 grid_tiled((p + TILE_DIM - 1) / TILE_DIM, (m + TILE_DIM - 1) / TILE_DIM);
-		dim3 tpb_tiled(32 * WARPS_PER_SIDE * WARPS_PER_SIDE);
-		//shared memory allocation for two tiles (A and B)
-		int sharedMemSize = (TILE_K * TILE_DIM + TILE_K * TILE_DIM) * sizeof(half);
+	dim3 grid_tiled((p + TILE_DIM - 1) / TILE_DIM, (m + TILE_DIM - 1) / TILE_DIM);
+	dim3 tpb_tiled(32 * WARPS_PER_SIDE * WARPS_PER_SIDE);
+	//shared memory allocation for two tiles (A and B)
+	int sharedMemSize = (TILE_K * TILE_DIM + TILE_K * TILE_DIM) * sizeof(half);
 
-		// kernel warmup
-		for (int j = 0; j < warmupRuns; j++) {
-	 		wmma_gemm << <grid_tiled, tpb_tiled >> > (d_a, d_b, d_c_tiled, m, n, p);
-		}
-		CHECK(cudaGetLastError());
-		CHECK(cudaDeviceSynchronize());
-		CHECK(cudaMemset(d_c_tiled, 0, sizeMP));
-
-		CHECK(cudaEventRecord(start));
+	// kernel warmup
+	for (int j = 0; j < warmupRuns; j++) {
 		wmma_gemm << <grid_tiled, tpb_tiled >> > (d_a, d_b, d_c_tiled, m, n, p);
-		CHECK(cudaGetLastError());
-		CHECK(cudaEventRecord(stop));
-		CHECK(cudaEventSynchronize(stop));
-		CHECK(cudaEventElapsedTime(&kernel_ms, start, stop));
-
-		CHECK(cudaEventRecord(start));
-		CHECK(cudaMemcpy(c_tiled.data(), d_c_tiled, sizeMP,
-			cudaMemcpyDeviceToHost));
-		CHECK(cudaEventRecord(stop));
-		CHECK(cudaEventSynchronize(stop));
-		CHECK(cudaEventElapsedTime(&d2h_ms, start, stop));
-
-		//check if c and c_tiled are equal
-		bool equal_c_tiled = true;
-		for (int j = 0; j < m * p; j++) {
-			if (fabsf(c_reference[j] - c_tiled[j]) > 1e-5) {
-				if (equal_c_tiled) printf("Mismatch at index %d: c = %f, c_tiled = %f\n", j, c_reference[j], c_tiled[j]);
-				equal_c_tiled = false;
-			}
-		}
-		printf("matmul WMMA, TILE_DIM: %d, WARPS_PER_SIDE: %d, grid: (%d, %d) time: %.3f ms result: %s\n", TILE_DIM, WARPS_PER_SIDE, grid_tiled.x, grid_tiled.y, kernel_ms, equal_c_tiled ? " (PASSED)" : " (FAILED)");
-		printf("CSV,%s,%d,%d,%d,%d,%d,%.3f,%s\n", "matmul WMMA", m, n, p, TILE_DIM, TILE_DIM, kernel_ms, equal_c_tiled ? "PASSED" : "FAILED");
 	}
+	CHECK(cudaGetLastError());
+	CHECK(cudaDeviceSynchronize());
+	CHECK(cudaMemset(d_c_tiled, 0, sizeMP));
+
+	CHECK(cudaEventRecord(start));
+	wmma_gemm << <grid_tiled, tpb_tiled >> > (d_a, d_b, d_c_tiled, m, n, p);
+	CHECK(cudaGetLastError());
+	CHECK(cudaEventRecord(stop));
+	CHECK(cudaEventSynchronize(stop));
+	CHECK(cudaEventElapsedTime(&kernel_ms, start, stop));
+
+	CHECK(cudaEventRecord(start));
+	CHECK(cudaMemcpy(c_tiled.data(), d_c_tiled, sizeMP,
+		cudaMemcpyDeviceToHost));
+	CHECK(cudaEventRecord(stop));
+	CHECK(cudaEventSynchronize(stop));
+	CHECK(cudaEventElapsedTime(&d2h_ms, start, stop));
+
+	//check if c and c_tiled are equal
+	bool equal_c_tiled = true;
+	for (int j = 0; j < m * p; j++) {
+		if (fabsf(c_reference[j] - c_tiled[j]) > 1e-5) {
+			if (equal_c_tiled) printf("Mismatch at index %d: c = %f, c_tiled = %f\n", j, c_reference[j], c_tiled[j]);
+			equal_c_tiled = false;
+		}
+	}
+	printf("matmul WMMA, TILE_DIM: %d, WARPS_PER_SIDE: %d, grid: (%d, %d) time: %.3f ms result: %s\n", TILE_DIM, WARPS_PER_SIDE, grid_tiled.x, grid_tiled.y, kernel_ms, equal_c_tiled ? " (PASSED)" : " (FAILED)");
+	printf("CSV,%s,%d,%d,%d,%d,%d,%.3f,%s\n", "matmul WMMA", m, n, p, TILE_DIM, TILE_DIM, kernel_ms, equal_c_tiled ? "PASSED" : "FAILED");
 
 	CHECK(cudaEventDestroy(start));
 	CHECK(cudaEventDestroy(stop));
