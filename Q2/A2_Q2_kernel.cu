@@ -39,6 +39,10 @@ __global__ void matmul(float* a, float* b, float* c, int m, int n, int p) {
 	}
 }
 
+__global__ void wmma_gemm(float* a, float* b, float* c, int m, int n, int p, int tileX, int tileY) {
+
+}
+
 __global__ void tiled_gemm(float* a, float* b, float* c, int m, int n, int p, int tileX, int tileY) {
 	int x = blockIdx.x * blockDim.x + threadIdx.x;
 	int y = blockIdx.y * blockDim.y + threadIdx.y;
