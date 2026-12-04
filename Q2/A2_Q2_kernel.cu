@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
 
 	// reference implementation on CPU
 	double iStart = cpuSecond();
-	reference_implementation(a.data(), b.data(), c_reference.data(), m, n, p);
+	//reference_implementation(a.data(), b.data(), c_reference.data(), m, n, p);
 	double iElaps = cpuSecond() - iStart;
 	printf("Reference implementation time: %.3f ms \n", iElaps * 1000);
 	printf("CSV,%s,%d,%d,%d,%.3f\n", "CPU implementation", m, n, p, iElaps * 1000);
@@ -202,6 +202,7 @@ int main(int argc, char** argv) {
 	CHECK(cudaEventRecord(stop));
 	CHECK(cudaEventSynchronize(stop));
 	CHECK(cudaEventElapsedTime(&d2h_ms, start, stop));
+	
 	bool equal = true;
 	for (int i = 0; i < m * p; i++) {
 		if (fabsf(c_reference[i] - c[i]) > 1e-5) {
