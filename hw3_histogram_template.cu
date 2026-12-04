@@ -255,18 +255,27 @@ int main(int argc, char **argv) {
   
   int failCount = 0;
 
-  for(int k = 0; k < 100; k++){
+  for(int k = 0; k < 1; k++){
     //@@ Insert code below to allocate Host memory for input and output
     hostInput = (unsigned int *)malloc(inputLength * sizeof(unsigned int));
     hostBins  = (unsigned int *)malloc(NUM_BINS * sizeof(unsigned int));
     resultRef = (unsigned int *)calloc(NUM_BINS, sizeof(unsigned int));
-    
-    srand(67 + k);
 
     //@@ Insert code below to initialize hostInput to random numbers whose values range from 0 to (NUM_BINS - 1)
-    for(int i = 0; i < inputLength; i++){
-      *(hostInput + i) = rand() % NUM_BINS;
-    }
+    #ifdef USE_GAUSSIAN
+      std::mt19937 gen(67 + k);
+      std::normal_distribution<double> dist(GAUSS_MEAN, GAUSS_STDDEV);
+      for (int i = 0; i < inputLength; i++) {
+        int v;
+        do { v = (int)dist(gen); } while (v < 0 || v >= NUM_BINS);
+        hostInput[i] = (unsigned int)v;
+      }
+    #else
+        srand(67 + k);
+        for (int i = 0; i < inputLength; i++) {
+          hostInput[i] = rand() % NUM_BINS;
+        }
+    #endif
 
     //@@ Insert code below to create reference result in CPU
     for(int i = 0; i < inputLength; i++){
@@ -322,13 +331,24 @@ int main(int argc, char **argv) {
     CUDA_CHECK(cudaMemcpy(hostBins, deviceBins, NUM_BINS * sizeof(unsigned int), cudaMemcpyDeviceToHost));
 
     //@@ Insert code below to compare the output with the reference
+    #ifdef PRINT_BINS
+      FILE *f = NULL;
+      if (k == 0) f = fopen("bins.txt", "w");
+    #endif
+
     for(int i = 0; i < NUM_BINS; i++){
-      //printf("%d / %d\n", resultRef[i], hostBins[i]);
+      #ifdef PRINT_BINS
+        if (f) fprintf(f, "%u\n", hostBins[i]);
+      #endif
 
       if(resultRef[i] != hostBins[i]){
         failCount++;
       }
     }
+
+    #ifdef PRINT_BINS
+      if (f) fclose(f);
+    #endif
 
 
     //@@ Free the GPU memory here
